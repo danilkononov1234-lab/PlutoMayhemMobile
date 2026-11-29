@@ -1,0 +1,126 @@
+// Android app for the PortaPack Mayhem port.
+//
+// The native part is the repository's own CMakeLists.txt (it has an Android
+// branch that builds SDL2, libusb and librtlsdr from third_party/). The Java
+// part is SDL's activity glue (third_party/SDL2/android-project) plus
+// MayhemActivity, which hands USB dongles to the native code.
+//
+// Before the first build: tools/android/fetch-deps.sh (firmware + SDL2 +
+// libusb + rtl-sdr checkouts at pinned versions).
+
+plugins {
+    id 'com.android.application'
+}
+
+def repoRoot = file('../..')
+def sdlJava = new File(repoRoot, 'third_party/SDL2/android-project/app/src/main/java')
+def stockSd = new File(repoRoot, 'third_party/mayhem-firmware/sdcard')
+def sdAssets = layout.buildDirectory.dir('generated/sdcard-assets')
+
+// Optional release signing: android/keystore.properties with storeFile,
+// storePassword, keyAlias, keyPassword. Without it the release build is signed
+// with the local debug key (fine for side-loading, not for a store).
+def keystorePropsFile = rootProject.file('keystore.properties')
+def keystoreProps = new Properties()
+if (keystorePropsFile.exists()) keystorePropsFile.withInputStream { keystoreProps.load(it) }
+
+android {
+    namespace 'io.github.cardzerostrum.mayhemport'
+    compileSdk 34
+    ndkVersion '27.2.12479018'
+
+    defaultConfig {
+        applicationId 'io.github.cardzerostrum.mayhemport'
+        minSdk 24
+        targetSdk 34
+        versionCode 1
+        versionName '0.1-beta'
+
+        externalNativeBuild {
+            cmake {
+                // The firmware DSP must be optimised even in debug builds,
+                // otherwise demodulators cannot keep up with the sample rate.
+                arguments '-DANDROID_STL=c++_shared', '-DCMAKE_BUILD_TYPE=Release'
+                targets 'mayhem-desktop', 'SDL2'
+            }
+        }
+        ndk {
+            // arm64 for phones and tablets, x86_64 for emulators/Chromebooks.
+            // 32-bit ABIs are not supported (the relocated firmware memory map
+            // needs the top of the 32-bit range, see host_android_memory.hpp).
+            abiFilters 'arm64-v8a', 'x86_64'
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path new File(repoRoot, 'CMakeLists.txt')
+            version '3.22.1'
+        }
+    }
+
+    sourceSets {
+        main {
+            java.srcDirs += sdlJava
+            assets.srcDirs += sdAssets
+        }
+    }
+
+    signingConfigs {
+        release {
+            if (keystoreProps['storeFile']) {
+                storeFile file(keystoreProps['storeFile'])
+                storePassword keystoreProps['storePassword']
+                keyAlias keystoreProps['keyAlias']
+                keyPassword keystoreProps['keyPassword']
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig keystoreProps['storeFile'] ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    packagingOptions {
+        jniLibs {
+            useLegacyPackaging true
+        }
+    }
+}
+
+// Stock SD card content from the firmware checkout, copied to the emulated SD
+// folder on first start (android_entry.cpp). The very large folders (aircraft
+// database, CSV dumps, IQ samples: ~370 MB) are left out; copy them into
+// Android/data/<package>/files/mayhem-sd by hand if needed.
+def prepareSdcardAssets = tasks.register('prepareSdcardAssets') {
+    def outDir = sdAssets.get().asFile
+    inputs.dir(stockSd).optional()
+    outputs.dir(outDir)
+    doLast {
+        project.delete(outDir)
+        def sdOut = new File(outDir, 'sdcard')
+        sdOut.mkdirs()
+        def list = []
+        if (stockSd.isDirectory()) {
+            project.copy {
+                from stockSd
+                into sdOut
+                exclude 'ADSB/**', 'CVSFILES/**', 'SAMPLES/**'
+            }
+            sdOut.eachFileRecurse(groovy.io.FileType.FILES) { f ->
+                list << sdOut.toPath().relativize(f.toPath()).toString().replace('\\', '/')
+            }
+        }
+        list.sort()
+        new File(outDir, 'sdcard.lst').text = list.join('\n') + '\n'
+    }
+}
+preBuild.dependsOn(prepareSdcardAssets)

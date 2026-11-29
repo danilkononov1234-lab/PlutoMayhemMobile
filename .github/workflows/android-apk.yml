@@ -1,0 +1,39 @@
+# Builds the Android APK of the Mayhem port on every push to this branch (and on
+# demand). The APK is attached to the run as the "mayhem-port-apk" artifact.
+name: Android APK
+
+on:
+  push:
+    branches: [mayhem-android-port]
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Android NDK and CMake
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-34" "build-tools;34.0.0" \
+            "ndk;27.2.12479018" "cmake;3.22.1" > /dev/null
+
+      - name: Fetch firmware, SDL2, libusb, rtl-sdr
+        run: tools/android/fetch-deps.sh
+
+      - name: Build
+        working-directory: android
+        run: ./gradlew --no-daemon assembleRelease
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mayhem-port-apk
+          path: android/app/build/outputs/apk/release/app-release.apk
