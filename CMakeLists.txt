@@ -12,10 +12,15 @@ if(NOT EXISTS "${FW}/application/ui_navigation.cpp")
     message(FATAL_ERROR "Mayhem firmware not found at ${MAYHEM_DIR}")
 endif()
 
-if(ANDROID)
-    # clang/libc++ fixes applied to a mirror of the firmware sources (the
-    # checkout itself stays untouched); re-points FW at the mirror.
+# Compiler-compatibility fixes applied to a mirror of the firmware sources (the
+# checkout itself stays untouched); re-points MAYHEM_DIR/FW at the mirror.
+# Required for Android (clang); also needed by recent GCC on the desktop.
+option(MAYHEM_FIRMWARE_FIXES "Build from a fixed mirror of the firmware sources" ON)
+if(ANDROID OR MAYHEM_FIRMWARE_FIXES)
     include(cmake/AndroidFirmwareFixes.cmake)
+endif()
+
+if(ANDROID)
     # Android: SDL2, libusb and librtlsdr are built from source (no pkg-config,
     # no system libraries). See cmake/AndroidDeps.cmake.
     include(cmake/AndroidDeps.cmake)
@@ -221,6 +226,14 @@ if(ANDROID)
     target_link_libraries(mayhem-desktop PRIVATE SDL2::SDL2 mayhem_rtlsdr mayhem_libusb log android)
 else()
     target_link_libraries(mayhem-desktop PRIVATE ${SDL2_LIBRARIES} pthread)
+endif()
+
+# Desktop test aid: build the desktop binary with the Android memory map
+# (relocated fixed addresses) to check the relocation on a PC.
+option(MAYHEM_TEST_ANDROID_MEMMAP "Desktop build with the Android memory map" OFF)
+if(MAYHEM_TEST_ANDROID_MEMMAP AND NOT ANDROID)
+    target_compile_options(mayhem-desktop PRIVATE
+        "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/platform/include/android/host_android_memory.hpp>")
 endif()
 
 if(RTLSDR_FOUND AND NOT ANDROID)

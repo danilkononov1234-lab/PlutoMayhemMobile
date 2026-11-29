@@ -12,6 +12,10 @@
 #     with the firmware's own filesystem shim (the includes in question are
 #     unused).
 #
+# GCC 13 on a desktop also rejects two of these spots (operator delete declared
+# without noexcept, an ARM "dmb" instruction), so desktop builds use the same
+# mirror unless MAYHEM_FIRMWARE_FIXES is turned off.
+#
 # The upstream checkout is never modified. Instead the three source folders the
 # build uses (common, application, baseband) and the two ChibiOS include folders
 # are mirrored into the build tree once, and the minimal textual fixes below are
@@ -28,7 +32,7 @@ set(_fw_dst "${CMAKE_CURRENT_BINARY_DIR}/fw/firmware")
 
 # Each fix: file | exact text | replacement (no ';' inside, it is a CMake list). Edit the version below whenever a
 # fix is added so existing build trees refresh their mirror.
-set(_fw_fixes_version 2)
+set(_fw_fixes_version 3)
 set(_fw_fixes
     "common/spi_image.hpp|reinterpret_cast<uint32_t>(&_textend)|static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&_textend))"
     "common/untar.hpp|(uint32_t)buff|(uint32_t)(uintptr_t)buff"
@@ -49,6 +53,10 @@ set(_fw_fixes
     "baseband/proc_vor_rx.cpp|    constexpr size_t |    const size_t "
     "baseband/proc_wefaxrx.cpp|    constexpr size_t |    const size_t "
     "baseband/proc_sstvrx.cpp|__asm__ volatile(\"dmb\" ::: \"memory\")|__atomic_thread_fence(__ATOMIC_SEQ_CST)"
+    "common/chibios_cpp.hpp|void operator delete(void* p)|void operator delete(void* p) noexcept"
+    "common/chibios_cpp.hpp|void operator delete[](void* p)|void operator delete[](void* p) noexcept"
+    "common/chibios_cpp.hpp|void operator delete(void* ptr, std::size_t)|void operator delete(void* ptr, std::size_t) noexcept"
+    "common/chibios_cpp.hpp|void operator delete[](void* ptr, std::size_t)|void operator delete[](void* ptr, std::size_t) noexcept"
     "application/apps/ui_playlist.cpp|#include <fstream>|/* <fstream> unused (libc++ clash) */"
     "common/portapack_persistent_memory.cpp|#include <fstream>|/* <fstream> unused (libc++ clash) */"
     "application/external/random_password/sha512.h|#include <fstream>|/* <fstream> unused (libc++ clash) */"

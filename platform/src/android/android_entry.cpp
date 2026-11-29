@@ -132,9 +132,35 @@ void seed_sd_card(const std::string& sd_dir) {
     if (FILE* f = std::fopen(marker.c_str(), "w")) std::fclose(f);
 }
 
+/* Startup breadcrumbs in mayhem-log.txt (stderr is redirected there by
+ * android_crash.cpp) and in logcat. */
+void stage(const char* what) {
+    std::fprintf(stderr, "[android] %s\n", what);
+    std::fflush(stderr);
+    LOGI("%s", what);
+}
+
+/* Records an abnormal exit for LauncherActivity to show on the next start. */
+void write_exit_report(int rc) {
+    const char* dir = std::getenv("MAYHEM_LOG_DIR");
+    if (dir == nullptr || *dir == '\0') return;
+    const std::string path = std::string(dir) + "/crash.txt";
+    if (FILE* f = std::fopen(path.c_str(), "w")) {
+        std::fprintf(f, "Mayhem Port stopped: host main() returned %d.\n", rc);
+        std::fclose(f);
+    }
+}
+
+void clear_session_marker() {
+    const char* dir = std::getenv("MAYHEM_LOG_DIR");
+    if (dir == nullptr || *dir == '\0') return;
+    ::unlink((std::string(dir) + "/session.running").c_str());
+}
+
 }  // namespace
 
 extern "C" int SDL_main(int argc, char* argv[]) {
+    stage("SDL_main start");
     /* Private storage for HOME / settings. */
     std::string home = SDL_AndroidGetInternalStoragePath() ? SDL_AndroidGetInternalStoragePath() : "";
     if (home.empty()) home = "/data/local/tmp";
@@ -142,6 +168,8 @@ extern "C" int SDL_main(int argc, char* argv[]) {
     const std::string config = home + "/config";
     make_dirs(config);
     ::setenv("XDG_CONFIG_HOME", config.c_str(), 1);
+    /* Memory-mapped firmware settings: internal storage (see host_regs.cpp). */
+    ::setenv("MAYHEM_PMEM_DIR", home.c_str(), 0);
 
     /* The emulated SD card. App-specific external storage needs no permission
      * and is visible to the user; fall back to private storage if the external
@@ -153,7 +181,9 @@ extern "C" int SDL_main(int argc, char* argv[]) {
     ::setenv("MAYHEM_SD", sd.c_str(), 1);
     LOGI("HOME=%s SD=%s", home.c_str(), sd.c_str());
 
+    stage("seeding SD card");
     seed_sd_card(sd);
+    stage("SD card ready");
 
     /* The bus cannot be scanned on Android; libusb only adopts descriptors. */
     android_usb::prepare_libusb();
@@ -163,8 +193,13 @@ extern "C" int SDL_main(int argc, char* argv[]) {
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "Portrait PortraitUpsideDown LandscapeLeft LandscapeRight");
     SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
 
+    stage("host main start");
     const int rc = mayhem_host_main(argc, argv);
+    std::fprintf(stderr, "[android] host main returned %d\n", rc);
+    std::fflush(stderr);
     LOGI("host main returned %d, exiting", rc);
+    if (rc != 0) write_exit_report(rc);
+    else clear_session_marker();
 
     /* Run the static destructors (the open app's baseband shutdown) and end the
      * process, so the next launch starts from a clean firmware state. */

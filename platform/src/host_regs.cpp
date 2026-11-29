@@ -60,7 +60,8 @@ namespace {
 #endif
 
 /* `replace` is true only when re-pointing a region this file mapped itself. */
-void* map_at(const char* name, uint32_t base, size_t size, int flags, int fd, bool replace = false) {
+void* map_at(const char* name, uint32_t base, size_t size, int flags, int fd, bool replace = false,
+             bool fatal = true) {
     void* wanted = reinterpret_cast<void*>(static_cast<uintptr_t>(base));
 #if defined(__ANDROID__)
     /* An Android process already holds the Java heap and other runtime
@@ -80,6 +81,7 @@ void* map_at(const char* name, uint32_t base, size_t size, int flags, int fd, bo
         std::fprintf(stderr,
                      "mayhem-desktop: cannot map %s at 0x%08x (%zu bytes): %s\n",
                      name, base, size, std::strerror(err));
+        if (!fatal) return nullptr;
 #if defined(__ANDROID__)
         __android_log_print(ANDROID_LOG_FATAL, "mayhem",
                             "cannot map %s at 0x%08x (%zu bytes): %s", name, base, size,
@@ -106,6 +108,17 @@ std::string sd_root() {
     return std::string(home ? home : ".") + "/mayhem-sd";
 }
 
+/* Folder holding the backup-RAM file. Normally the SD folder, so settings
+ * travel with it. MAYHEM_PMEM_DIR overrides it: Android sets it to the app's
+ * internal storage, because the shared SD folder there (Android/data, served
+ * through FUSE) does not reliably support writable shared mappings. */
+std::string pmem_dir(const std::string& sd_dir) {
+    if (const char* env = std::getenv("MAYHEM_PMEM_DIR")) {
+        if (*env) return env;
+    }
+    return sd_dir;
+}
+
 /* Folder the backup-RAM region is currently mapped against. Kept separately
  * from sd_root() (which reads MAYHEM_SD) because the launcher sets MAYHEM_SD
  * before asking for the remap, so the two would otherwise look equal and the
@@ -117,7 +130,7 @@ std::string g_backup_ram_dir;
  * be created the region silently falls back to an anonymous mapping, which
  * still lets the program run (only persistence is lost). */
 void map_backup_ram(uint32_t base, size_t size) {
-    const std::string dir = sd_root();
+    const std::string dir = pmem_dir(sd_root());
     const std::string path = dir + "/.pmem_backup_ram";
 
     std::error_code ec;
@@ -142,8 +155,13 @@ void map_backup_ram(uint32_t base, size_t size) {
                      path.c_str(), std::strerror(errno));
     }
 
-    map_at("backup_ram", base, size, MAP_SHARED, fd);
+    void* got = map_at("backup_ram", base, size, MAP_SHARED, fd, false, /*fatal=*/false);
     ::close(fd);
+    if (got == nullptr) {
+        std::fprintf(stderr, "mayhem-desktop: settings will not be saved (no file mapping)\n");
+        map_anonymous("backup_ram", base, size);
+        return;
+    }
     g_backup_ram_dir = dir;
 }
 
@@ -180,12 +198,13 @@ void remap_backup_ram(const char* sd_dir) {
     /* The constructor already mapped the region against the default folder. Only
      * re-map when the launcher asked for a different one, so the common case (no
      * launcher, or the default folder) keeps the original mapping untouched. */
-    if (g_backup_ram_dir == sd_dir) return;
+    const std::string target = pmem_dir(sd_dir);
+    if (g_backup_ram_dir == target) return;
 
     const uint32_t base = portapack::memory::map::backup_ram.base();
     const size_t size = portapack::memory::map::backup_ram.size();
 
-    const std::string dir = sd_dir;
+    const std::string dir = target;
     const std::string path = dir + "/.pmem_backup_ram";
 
     std::error_code ec;
@@ -207,8 +226,16 @@ void remap_backup_ram(const char* sd_dir) {
     /* MAP_FIXED replaces the existing mapping atomically. This runs before any
      * firmware code reads the region (the launcher runs before portapack::init),
      * so no stale pointer is observed mid-swap. */
-    map_at("backup_ram", base, size, MAP_SHARED, fd, /*replace=*/true);
+    void* got = map_at("backup_ram", base, size, MAP_SHARED, fd, /*replace=*/true, /*fatal=*/false);
     ::close(fd);
+    if (got == nullptr) {
+        /* MAP_FIXED failed and left the old mapping in place (or none):
+         * make sure the region is usable, without persistence. */
+        std::fprintf(stderr, "mayhem-desktop: settings will not be saved (no file mapping)\n");
+        void* w = reinterpret_cast<void*>(static_cast<uintptr_t>(base));
+        ::mmap(w, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+        return;
+    }
     g_backup_ram_dir = dir;
 }
 

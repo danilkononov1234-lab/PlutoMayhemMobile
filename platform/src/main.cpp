@@ -189,6 +189,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "mayhem-desktop: cannot open the SDL window\n");
         return 1;
     }
+    std::fprintf(stderr, "mayhem-desktop: window ready\n");
 
     /* Pre-boot setup window: pick the SD folder and the SDR device, then Start
      * or Quit. Runs before portapack::init() so the SD folder it returns can
@@ -208,6 +209,8 @@ int main(int argc, char** argv) {
 
     if (std::getenv("MAYHEM_SKIP_LAUNCHER") == nullptr) {
         host_launcher::Result choice = host_launcher::run(sd_dir, scale);
+        std::fprintf(stderr, "mayhem-desktop: setup screen done (start=%d, driver=%s)\n",
+                     choice.start ? 1 : 0, choice.driver.c_str());
         if (!choice.start) {
             lcd_sdl::shutdown();
             return 0;
@@ -242,6 +245,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    std::fprintf(stderr, "mayhem-desktop: portapack init done\n");
     Theme::SetTheme(static_cast<Theme::ThemeId>(portapack::persistent_memory::ui_theme_id()));
 
     /* Battery capacity typed in the setup window (0 = auto, read from the
@@ -270,6 +274,7 @@ int main(int argc, char** argv) {
     host_baseband_service_start();
 
     thread_ui = chThdCreateFromHeap(nullptr, 64 * 1024, NORMALPRIO, ui_thread, nullptr);
+    std::fprintf(stderr, "mayhem-desktop: firmware UI thread started\n");
 
     const auto tick_period = std::chrono::milliseconds(1);
     auto next_tick = std::chrono::steady_clock::now();
