@@ -67,6 +67,7 @@ if(ANDROID)
         platform/src/sdr_pluto_iiod.cpp
         platform/src/android/android_entry.cpp
         platform/src/android/android_usb.cpp
+        platform/src/android/android_crash.cpp
     )
 else()
     # SDR backends are optional: each is compiled only when its library is present.

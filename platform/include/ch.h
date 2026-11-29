@@ -22,6 +22,84 @@
 #include <mutex>
 #include <thread>
 
+#if defined(__ANDROID__)
+#include <pthread.h>
+#include <functional>
+
+/* Android: std::thread runs with bionic's default 1 MiB stack, where the
+ * desktop (glibc) gives 8 MiB. Firmware threads keep large buffers on the
+ * stack, so on Android they are started through pthreads with an explicit
+ * desktop-sized stack. Same interface as the parts of std::thread the shim
+ * uses: joinable(), get_id() and join(). */
+class HostThread {
+   public:
+    static constexpr size_t kStackSize = 8u * 1024u * 1024u;
+
+    HostThread() = default;
+    HostThread(const HostThread&) = delete;
+    HostThread& operator=(const HostThread&) = delete;
+
+    void start(std::function<void()> body) {
+        struct Boot {
+            std::function<void()> body;
+            HostThread* self;
+            std::mutex m;
+            std::condition_variable cv;
+            bool ready{false};
+        };
+        auto* boot = new Boot{std::move(body), this};
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, kStackSize);
+        const int r = pthread_create(
+            &tid_, &attr,
+            [](void* p) -> void* {
+                auto* b = static_cast<Boot*>(p);
+                std::function<void()> fn = std::move(b->body);
+                {
+                    /* Notify under the lock: the creator deletes `b` as soon
+                     * as it can re-acquire it, so nothing may touch `b` after
+                     * this scope. */
+                    std::lock_guard<std::mutex> lk(b->m);
+                    b->self->id_ = std::this_thread::get_id();
+                    b->ready = true;
+                    b->cv.notify_one();
+                }
+                fn();
+                return nullptr;
+            },
+            boot);
+        pthread_attr_destroy(&attr);
+        if (r != 0) {
+            delete boot;
+            return;
+        }
+        {
+            std::unique_lock<std::mutex> lk(boot->m);
+            boot->cv.wait(lk, [&] { return boot->ready; });
+        }
+        delete boot; /* the thread no longer touches it once ready is set */
+        started_ = true;
+    }
+
+    bool joinable() const { return started_ && !joined_; }
+    std::thread::id get_id() const { return id_; }
+    void join() {
+        if (!joinable()) return;
+        pthread_join(tid_, nullptr);
+        joined_ = true;
+    }
+
+   private:
+    pthread_t tid_{};
+    std::thread::id id_{};
+    bool started_{false};
+    bool joined_{false};
+};
+#else
+using HostThread = std::thread;
+#endif
+
 using msg_t = int32_t;
 using systime_t = uint32_t;
 using eventmask_t = uint32_t;
@@ -78,7 +156,7 @@ using stkalign_t = uint32_t;
 /* Per-thread state. The public fields mirror the ChibiOS ones used by the
  * firmware (notably p_u.rdymsg in ThreadWait). */
 struct Thread {
-    std::thread handle;
+    HostThread handle;
     std::atomic<bool> terminate{false};
     std::mutex lock;
     std::condition_variable cv;

@@ -52,7 +52,11 @@ Thread* spawn(tprio_t prio, tfunc_t fn, void* arg) {
      * waited on"; the host keeps it set for the lifetime of the object. */
     t->p_refs = 1;
     Thread* raw = t;
+#if defined(__ANDROID__)
+    t->handle.start([raw, fn, arg] { thread_entry(raw, fn, arg); });
+#else
     t->handle = std::thread([raw, fn, arg] { thread_entry(raw, fn, arg); });
+#endif
     return t;
 }
 

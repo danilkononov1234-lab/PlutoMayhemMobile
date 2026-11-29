@@ -17,7 +17,10 @@
 
 package io.github.cardzerostrum.mayhemport;
 
+import android.app.AlertDialog;
 import android.app.PendingIntent;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -27,11 +30,19 @@ import android.hardware.usb.UsbDeviceConnection;
 import android.hardware.usb.UsbManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.system.Os;
 import android.util.Log;
 import android.view.WindowManager;
 
 import org.libsdl.app.SDLActivity;
 
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -85,7 +96,24 @@ public class MayhemActivity extends SDLActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        /* Before SDLActivity loads libmain.so: tell the native crash/log
+         * capture (android_crash.cpp) where to write, and give the firmware's
+         * load-time setup (backup RAM mapping) its real folders. */
+        File logDir = getExternalFilesDir(null);
+        if (logDir == null) logDir = getFilesDir();
+        try {
+            Os.setenv("MAYHEM_LOG_DIR", logDir.getAbsolutePath(), true);
+            Os.setenv("MAYHEM_SD", new File(logDir, "mayhem-sd").getAbsolutePath(), true);
+            Os.setenv("HOME", getFilesDir().getAbsolutePath(), true);
+        } catch (Exception e) {
+            Log.w(TAG, "setenv", e);
+        }
+        new File(logDir, "mayhem-sd").mkdirs();
+        installJavaCrashLog(logDir);
+        final String previousCrash = takeCrashReport(logDir);
+
         super.onCreate(savedInstanceState);
+        if (previousCrash != null) showCrashReport(previousCrash);
         if (mBrokenLibraries) return;
 
         /* An SDR receiver is watched, not touched: keep the screen on. The
@@ -136,6 +164,72 @@ public class MayhemActivity extends SDLActivity {
         connections.clear();
         retired.clear();
         super.onDestroy();
+    }
+
+    /* ---- crash reports ---------------------------------------------------- */
+
+    /* Java-side crashes go to the same crash.txt as native ones. */
+    private static void installJavaCrashLog(File dir) {
+        final Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+            try (FileOutputStream out = new FileOutputStream(new File(dir, "crash.txt"))) {
+                StringWriter sw = new StringWriter();
+                e.printStackTrace(new PrintWriter(sw));
+                out.write(("Mayhem Port crash (Java)\nthread: " + t.getName() + "\n" + sw)
+                                  .getBytes(StandardCharsets.UTF_8));
+            } catch (Exception ignored) {
+            }
+            if (previous != null) previous.uncaughtException(t, e);
+        });
+    }
+
+    /* Returns the report of the previous run's crash (plus the end of that
+     * run's log) and moves it aside, or null if the last run did not crash. */
+    private static String takeCrashReport(File dir) {
+        File crash = new File(dir, "crash.txt");
+        if (!crash.exists()) return null;
+        StringBuilder sb = new StringBuilder();
+        try {
+            sb.append(readText(crash));
+            File log = new File(dir, "mayhem-log.txt");
+            if (log.exists()) {
+                String text = readText(log);
+                String[] lines = text.split("\n");
+                int from = Math.max(0, lines.length - 40);
+                sb.append("\n--- log (last ").append(lines.length - from).append(" lines) ---\n");
+                for (int i = from; i < lines.length; i++) sb.append(lines[i]).append('\n');
+            }
+        } catch (Exception e) {
+            sb.append("(cannot read report: ").append(e).append(")\n");
+        }
+        sb.append("\nAndroid ").append(Build.VERSION.RELEASE).append(" (API ")
+          .append(Build.VERSION.SDK_INT).append("), ").append(Build.MANUFACTURER).append(' ')
+          .append(Build.MODEL).append(", ").append(Build.SUPPORTED_ABIS[0]).append('\n');
+        crash.renameTo(new File(dir, "crash-previous.txt"));
+        return sb.toString();
+    }
+
+    /* java.nio.file needs API 26; minSdk is 24. */
+    private static String readText(File f) throws java.io.IOException {
+        try (FileInputStream in = new FileInputStream(f)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private void showCrashReport(final String report) {
+        runOnUiThread(() -> new AlertDialog.Builder(this)
+                .setTitle("Mayhem Port crashed last time")
+                .setMessage(report)
+                .setPositiveButton("Copy", (d, w) -> {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("Mayhem crash", report));
+                })
+                .setNegativeButton("Close", null)
+                .show());
     }
 
     /* Called from native code (any thread) when the setup screen wants the
