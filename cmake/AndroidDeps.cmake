@@ -33,13 +33,16 @@ foreach(_d IN ITEMS "${_sdl_dir}/CMakeLists.txt" "${_usb_dir}/libusb/core.c" "${
 endforeach()
 
 # ---- SDL2 -------------------------------------------------------------------
-# Shared library "libSDL2.so": SDLActivity loads it before libmain.so. HIDAPI is
-# off so SDL never asks for USB permission on its own (only game controllers
-# would use it, and it would compete with the SDR for the permission dialog).
+# Shared library "libSDL2.so": SDLActivity loads it before libmain.so. HIDAPI
+# must stay enabled: SDLActivity.onCreate() always calls into its JNI methods
+# (HIDDeviceManager), and a build without them crashes at start with
+# UnsatisfiedLinkError. It only touches USB once the joystick subsystem is
+# initialised, which this app never does, so it does not compete with the SDR
+# for USB permission.
 set(SDL_SHARED ON CACHE BOOL "" FORCE)
 set(SDL_STATIC OFF CACHE BOOL "" FORCE)
 set(SDL_TEST OFF CACHE BOOL "" FORCE)
-set(SDL_HIDAPI OFF CACHE BOOL "" FORCE)
+set(SDL_HIDAPI ON CACHE BOOL "" FORCE)
 set(SDL2_DISABLE_SDL2MAIN ON CACHE BOOL "" FORCE)
 add_subdirectory("${_sdl_dir}" "${CMAKE_CURRENT_BINARY_DIR}/SDL2")
 
